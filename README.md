@@ -12,6 +12,12 @@ Mahjong Practice is a browser-based discard trainer with successive choices, sav
 
 [在线练习](https://www.liuminxin.cn/works/mahjong) · [练习规则与实现说明](docs/practice.md)
 
+## 3D 两房血战 · 离线样桌
+
+下载 [table.html](specs/two-suits-3d/prototype/table.html) 后直接用支持 WebGL 2 的浏览器打开，手机建议横屏。72 张筒条，一人操作，三位电脑补位。每局都显示出牌建议和可用的碰、杠、胡操作，玩家自己决定是否采用。
+
+[玩法与构建说明](specs/two-suits-3d/spec.md) · [牌型选单](specs/two-suits-3d/patterns.md) · [收局演出](specs/two-suits-3d/effects.md)
+
 ## 运行
 
 Node 24.19.0，pnpm 9.15。安装后运行 pnpm dev；pnpm build 构建独立页面，pnpm build:package 导出 @neo/mahjong-learning。宿主引用 GitHub Release 完整提交版本，嵌入时共用宿主路由。

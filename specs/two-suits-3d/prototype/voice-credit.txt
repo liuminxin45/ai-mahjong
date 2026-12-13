@@ -1,0 +1,28 @@
+鸣牌和出牌录音取自 ChessCard。中间整理版为 majiang-ai-coach 的 ChessCard 目录。
+https://github.com/MakeHui/ChessCard/tree/1bb5e242ba002c564501d060409f1bf9beb24604/assets/resources/audio/game
+https://github.com/yatools/majiang-ai-coach/blob/main/public/audio/CREDITS.txt
+https://github.com/yatools/majiang-ai-coach/blob/main/public/audio/manifest.json
+
+报牌素材共两套原录音。将整理版 game/common/{man,woman}/ 下的 card/tiao1…9、card/tong1…9、action/angang、gang、peng、hu、zimo 共 46 个 MP3 按清单 SHA-256 校验，取从 man 或 woman 开始的路径并用 - 代替 / 作为输入文件名。两句“过”采用原仓库 game/ddz/man/male_buyao3.mp3 和 game/ddz/woman/female_buyao2.mp3。make-voices.mjs 使用 FFmpeg 改变音高、速度和均衡，生成四个角色的离线语音库，不含用户录音。版权声明如下。
+
+MIT License
+
+Copyright (c) 2018 MakeHui
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -42,5 +42,6 @@ coverage/
 # AI eval output
 ai-eval-*.json
 
-# Dev-time screenshots
+# Local reference photos and dev-time screenshots
+.codex-attachments/
 PixPin_*.png
