@@ -52,7 +52,7 @@ assert.deepEqual(velocities(w=>{
   for(const id of [0,17]){w.rub(3,0,id);w.rub(-3,0,id)}
 }),rest,'确认后不应响应后续搓牌')
 
-function trial(gesture,dual=false) {
+function trial(gesture,dual=false,snapshots=false) {
   let clock=0, lastImpact=-Infinity, hits=0
   const wash=createWash(deck,energy=>{
     assert.ok(energy>0 && energy<=1)
@@ -70,6 +70,7 @@ function trial(gesture,dual=false) {
     if(i===186)wash.ready(3)
     if(i===234)wash.ready(1)
     wash.tick(clock)
+    if(snapshots&&i%12===0)wash.positions().fill(0)
   }
   assert.ok(hits>0,'搓牌未触发碰撞音效')
   wash.ready(0)
@@ -100,6 +101,7 @@ function trial(gesture,dual=false) {
 
 const idle=trial(0), first=trial(1), repeat=trial(1), second=trial(2)
 assert.deepEqual(first,repeat,'相同物理输入应产生相同的墙序和手牌')
+assert.deepEqual(first,trial(1,false,true),'读取和修改网络快照不能影响服务器上的运动、碰撞声和发牌')
 const dual=trial(1,true)
 assert.deepEqual(dual,trial(1,true),'相同的双指轨迹应产生相同结果')
 for(const [a,b] of [[idle,first],[idle,second],[first,second],[first,dual]]){
@@ -111,3 +113,59 @@ console.log('搓牌复测通过', [idle,first,second,dual].map(t=>({
   changedSlots:t.wall.filter((id,i)=>id!==idle.wall[i]).length,
   hand:t.hand.join(' '), hits:t.hits,
 })))
+
+// Sending the same body IDs in a different memory order still binds each
+// correction to the right back. A binary frame can be a view into a slab.
+const server=createWash(deck,null,0,{bots:[]})
+const client=createWash(deck.slice().reverse(),null,0,{bots:[]})
+for(let i=1;i<=70;i++){
+  server.rub(Math.sin(i*.11)*3,Math.cos(i*.09)*2,1,3)
+  server.tick(i*1000/60)
+}
+const bytes=server.positions()
+assert.ok(bytes instanceof Uint8Array)
+assert.equal(bytes.byteLength,288)
+const frame=new Uint8Array(300)
+frame.set(bytes,5)
+assert.equal(client.correct(frame.subarray(5,293),true),true)
+assert.deepEqual(client.positions(),bytes)
+const spin=b=>2*Math.atan2(b.quaternion.y,b.quaternion.w)
+const angle=(a,b)=>Math.abs(Math.atan2(Math.sin(a-b),Math.cos(a-b)))
+for(const b of client.bodies){
+  const expected=server.bodies[b.tile.id-1]
+  assert.ok(Math.abs(b.position.x-expected.position.x)<=.00626)
+  assert.ok(Math.abs(b.position.z-expected.position.z)<=.00447)
+  assert.ok(angle(spin(b),spin(expected))<=.01228)
+  assert.ok(Math.abs(b.position.y-expected.position.y)<=.063)
+}
+assert.equal(client.correct(bytes),false)
+assert.equal(client.correct(frame),false)
+assert.equal(client.correct(null),false)
+assert.deepEqual(client.positions(),bytes)
+
+// The earlier visual position is preserved at receipt, then eases to the
+// host over the short arc even if yaw crosses the ±pi branch cut.
+const stable=createWash(deck,null,0,{bots:[]})
+const replica=createWash(deck,null,0,{bots:[]})
+stable.bodies[0].quaternion.setFromEuler(0,-Math.PI+.045,0)
+replica.bodies[0].quaternion.setFromEuler(0,Math.PI-.045,0)
+replica.bodies[0].position.x-=1.25
+const start=replica.bodies[0].position.x
+const target=stable.bodies[0].position.x
+const snapshot=stable.positions()
+assert.equal(replica.correct(snapshot),true)
+assert.equal(replica.bodies[0].position.x,start)
+assert.deepEqual(replica.positions(),snapshot)
+let previous=start
+for(let step=1;step<=20;step++){
+  replica.tick(step*1000/60)
+  const b=replica.bodies[0]
+  assert.ok(Math.abs(b.position.x-previous)<.16,'常规校正不能一帧跳过大半张牌')
+  assert.ok(angle(spin(b),Math.PI)<.15,'角度跨界不应反向转一整圈')
+  previous=b.position.x
+}
+assert.ok(Math.abs(previous-target)<.02)
+const order=ids(server.stack(1500).wall)
+assert.deepEqual(ids(replica.stack(1500,order).wall),order)
+assert.equal(replica.correct(snapshot,true),false,'迟到的坐标不可移动已封存的墙')
+assert.equal(replica.positions(),null)

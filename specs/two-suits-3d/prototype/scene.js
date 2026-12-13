@@ -441,7 +441,7 @@ export function createScene(el) {
       lamps.visible=true
     }
   }
-  function wash(tiles,onImpact,winds) {
+  function wash(tiles,onImpact,winds,options) {
     lobby(winds)
     pool(tiles)
     world.lower(true)
@@ -455,7 +455,7 @@ export function createScene(el) {
       item.userData.art.visible=false
     }
     const now=performance.now()
-    washing=createWash(tiles,onImpact,now)
+    washing=createWash(tiles,onImpact,now,options)
     renderWash(now)
   }
   const washPlane=new T.Plane(new T.Vector3(0,1,0),-.51),touch=new T.Vector3()
@@ -466,12 +466,14 @@ export function createScene(el) {
     if(!b.width||!b.height||x<b.left||x>b.right||y<b.top||y>b.bottom)return washing.release(id)
     mouse.set((x-b.left)/b.width*2-1,1-(y-b.top)/b.height*2)
     ray.setFromCamera(mouse,camera)
-    if(ray.ray.intersectPlane(washPlane,touch))washing.rub(touch.x,touch.z,id)
-    else washing.release(id)
+    if(!ray.ray.intersectPlane(washPlane,touch))return washing.release(id)
+    washing.rub(touch.x,touch.z,id)
+    return [touch.x,touch.z]
   }
-  function stack(){
-    const result=washing.stack()
+  function stack(order,instant=false){
+    const result=washing.stack(performance.now(),order)
     fromStack=true
+    if(instant)renderWash(Infinity)
     return result
   }
   function deal(d) {
@@ -605,7 +607,9 @@ export function createScene(el) {
     sync(d,null,null,null,1040,packets)
   }
   return {sync,suggest,pick,chips,victory,swap,reduced,lobby,seatRoll,rollPair,dockPair:dice.dockPair,deal,setPlayers:actors.sit,preview,rotate:actors.rotate,react:actors.react,wash,rub,stack,
-    ready(seat){washing?.ready(seat)},release(id){washing?.release(id)},
+    ready(seat){washing?.ready(seat)},release(id,seat){washing?.release(id,seat)},
+    remote(seat,x,z,id){washing?.rub(x,z,id,seat)},
+    correct(bytes,instant){if(!fromStack)washing?.correct(bytes,instant)},
     setFrame(fn){onFrame=fn},toggle(){
     panFrom=angle;panStart=performance.now();goal=goal===51?65:51
     return goal===65

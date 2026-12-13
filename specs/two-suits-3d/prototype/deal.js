@@ -178,14 +178,24 @@ function autoSelect(hand) {
     .sort((a,b)=>a.length-b.length)[0].slice(0,3)
 }
 
-export function exchange(d, face, selected) {
+export function checkExchange(hand, selected) {
+  if (!Array.isArray(selected) || selected.length !== 3 || new Set(selected).size !== 3 ||
+      ![...selected].every(t => hand.includes(t))) throw Error('请选择自己手中的三张牌')
+  if (!selected.every(t => t.tile[1] === selected[0].tile[1])) throw Error('三张牌必须同花色')
+  return selected.slice()
+}
+
+export function exchange(d, face, selected, chooseHand = autoSelect) {
   if (!d.exchangePending) throw Error('已完成换三张')
   if (d.red !== undefined && face !== d.red) throw Error('换牌方向由本局红骰点数决定')
   const offset = exchangeOffset(face)
-  if (!Array.isArray(selected) || selected.length !== 3 || new Set(selected).size !== 3 ||
-      ![...selected].every(t => d.hands[0].includes(t))) throw Error('请选择自己手中的三张牌')
-  if (!selected.every(t => t.tile[1] === selected[0].tile[1])) throw Error('三张牌必须同花色')
-  const sent = [selected.slice(), ...d.hands.slice(1).map(autoSelect)]
+  // Offline games supply the local packet. Network games collect all four
+  // privately before making a single, atomic exchange.
+  const all = Array.isArray(selected) && selected.length === 4 && selected.every(Array.isArray)
+  const sent = d.hands.map((hand,seat) => {
+    const packet = all ? selected[seat] : seat ? chooseHand(hand.slice()) : selected
+    return checkExchange(hand,packet)
+  })
   const received = sent.map((_, seat) => sent[(seat + 4 - offset) % 4])
   // Assemble all four new hands from the original references before replacing any hand.
   const drawn = received[d.dealer][2]

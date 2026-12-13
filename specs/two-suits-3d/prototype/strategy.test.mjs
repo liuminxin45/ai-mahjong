@@ -1,9 +1,9 @@
 // node --import tsx --test specs/two-suits-3d/prototype/strategy.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseHand } from '../../../src/engine/index.ts'
-import { deal, discard, draw, kong, kongLesson, kongOptions, score } from './deal.js'
-import { botTurn, botClaim } from './strategy.js'
+import { analyze, parseHand } from '../../../src/engine/index.ts'
+import { deal, discard, draw, kong, kongLesson, kongOptions, opening, score } from './deal.js'
+import { botTurn, botClaim, botExchange } from './strategy.js'
 
 // Do not even expose a hand size or a way to enumerate the remaining wall.
 function privateView(d,seat) {
@@ -72,6 +72,9 @@ test('七对有足够活张时可过平胡，余张少、墙尾、庄家首打�
   assert.equal(claim(hand,'4s',16,'77s'),'胡')
   assert.equal(claim(hand,'4s',2),'胡')
   assert.equal(claim(hand,'7s'),'胡')
+  const fast = situation(hand,16,'4s')
+  fast.meldsBySeat[2].push(copies('888p'),copies('999p'))
+  assert.equal(botClaim(fast,0,fast.rivers[1][0]),'胡')
   d.dealer = d.turn
   assert.equal(botClaim(d,0,d.rivers[1][0]),'胡')
   assert.equal(botTurn(situation(hand+'4s',16),0).kind,'胡')
@@ -91,10 +94,17 @@ test('公开牌耗尽七条时改留九条，避免等死张', () => {
   assert.equal(botTurn(situation(hand,16,null,'777s'),0).tile.tile,'7s')
 })
 
-test('墙尾更重视防守，优先跟打三家都打过的四条', () => {
-  const d = situation('12345p1245s55677p',14)
+test('一向听时按有效张数选牌，墙尾改跟打三家已出过的四条', () => {
+  const hand='12345p1245s55677p'
+  const d = situation(hand,14)
   for (const river of d.rivers.slice(1)) river.push({tile:'4s'})
-  assert.equal(botTurn(d,0).tile.tile,'5p')
+  // Independent exhaustive engine check. The old adjacency heuristic chose
+  // 5p (8 improvements) over 1s or 2s (11); all three are one step away.
+  const {discards}=analyze({hand:parseHand(hand),visible:{'4s':3}})
+  const pick=botTurn(d,0).tile.tile
+  assert.ok(['1s','2s'].includes(pick))
+  assert.equal(discards.find(d=>d.tile===pick).ukeire,11)
+  assert.equal(discards.find(d=>d.tile==='5p').ukeire,8)
   d.wall = {length:1}
   assert.equal(botTurn(d,0).tile.tile,'4s')
 })
@@ -120,4 +130,65 @@ test('及时贴杠后只能抢胡或过，对手也不能查看贴杠者的手�
   kong(d,0,a.option)
   const votes = [1,2,3].map(i=>botClaim(privateView(d,i),i,d.pendingKong.tile))
   assert.deepEqual(votes,['胡','过','过'])
+})
+
+function copies(code){
+  return parseHand(code).map((tile,id)=>({tile,id}))
+}
+
+test('两枚清一色听牌胜过三枚平胡，公开耗尽后不再追清一色',()=>{
+  const hand='2233444567889p9s'
+  const d=situation(hand,16)
+  assert.equal(botTurn(d,0).tile.tile,'9s')
+  discard(d,d.drawn)
+  assert.equal(score(d,{tile:'8p'}).points,20)
+  const low=situation(hand,16,null,'88p')
+  const a=botTurn(low,0)
+  assert.equal(a.tile.tile,'8p')
+  discard(low,a.tile)
+  assert.equal(score(low,{tile:'9s'}).points,5)
+})
+
+test('同一张及时贴杠，面对两副筒子明刻时避开抢杠风险',()=>{
+  const d=situation('233468p1569s5p',19)
+  d.meldsBySeat[0].push(copies('555p'))
+  assert.equal(botTurn(d,0).option.timely,true)
+  d.meldsBySeat[1].push(copies('111p'),copies('999p'))
+  assert.equal(botTurn(d,0).kind,'打')
+})
+
+test('墙空后不再为下一摸做牌，优先舍无人能用的牌',()=>{
+  const d=situation('12345p1245s55677p',0,null,'3333444s')
+  // The 4s cannot form a pair or a triplet, but 5s/6s could still combine.
+  d.rivers[3].push(...copies('6666s'))
+  assert.equal(botTurn(d,0).tile.tile,'4s')
+})
+
+test('换牌不拆一筒暗刻，送三张同门原实体，不依赖排序或改动手牌',()=>{
+  const hand=copies('111679p1234567s')
+  const before=structuredClone(hand)
+  const sent=botExchange(hand)
+  assert.deepEqual(sent.map(t=>t.tile),['6p','7p','9p'])
+  assert.ok(sent.every(t=>hand.includes(t)))
+  assert.deepEqual(hand,before)
+  assert.deepEqual(botExchange(hand.slice().reverse()),sent)
+  for(const code of ['11223344556677p','1111223344567s','12p11223345678s']){
+    const tiles=copies(code),choice=botExchange(tiles)
+    assert.equal(choice.length,3)
+    assert.equal(new Set(choice).size,3)
+    assert.ok(choice.every(t=>tiles.includes(t)&&t.tile[1]===choice[0].tile[1]))
+  }
+})
+
+test('置换对手暗手和未摸牌，四个庄位的决策均不受影响',()=>{
+  for(let dealer=0;dealer<4;dealer++){
+    let seed=1247+dealer
+    const d=opening(()=>(seed=(Math.imul(seed,1664525)+1013904223)>>>0)/2**32,
+      {red:2,blue:5,dealer,exchangeEnabled:false})
+    const move=botTurn(privateView(d,dealer),dealer)
+    const other=d.hands[(dealer+1)%4]
+    for(let i=0;i<other.length;i++) [other[i],d.wall[i]]=[d.wall[i],other[i]]
+    d.wall.reverse()
+    assert.deepEqual(botTurn(d,dealer),move)
+  }
 })

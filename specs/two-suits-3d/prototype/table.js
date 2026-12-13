@@ -2,7 +2,8 @@ import { Vector3 } from 'three'
 import { createScene } from './scene.js'
 import { cast } from './characters.js'
 import { deal, seaLesson, opening, exchangeOffset, exchangeSuits, exchange, draw, discard, canPong, pong, score, win, winKind, tileName } from './deal.js'
-import { botClaim, botTurn } from './strategy.js'
+import { botClaim, botTurn, botExchange } from './strategy.js'
+import { connectTable,hydrate } from './online-client.js'
 import { responseWindow } from './responses.js'
 import { TILES } from '../../../src/engine/index.ts'
 import { kongOptions, canKong, kong, finishKong, drawSupplement, kongLesson } from './deal.js'
@@ -19,6 +20,8 @@ import { newMatch, rollSeats, canRedeal, beginHand, finishHand } from './match.j
 const $=id=>document.getElementById(id)
 let roles=[0,1,2,3], players=cast.map(p=>p.name)
 let names=players,m=null,pending
+let online,onlineTiles,onlineOrder
+let humans=0,connected=[]
 
 let confirmed=new Set(),washAudio,finger,reveal,revealUntil=0
 const points=n=>n>0?'+'+n:String(n)
@@ -107,7 +110,10 @@ function status(text='',tip=''){
     stamps[i].hidden=!won
     if(!i)continue
     const feeling=d?.feeling&&d.turn===i
-    const state=feeling?'愣牌':mode==='washing'&&confirmed.has(i)?'OK':''
+    const player=onlineOrder?.[i]
+    const absent=player<humans&&!connected.includes(player)
+    const state=absent?(m?.bots?.includes(i)?'托管':'重连中'):
+      feeling?'愣牌':mode==='washing'&&confirmed.has(i)?'OK':''
     tags[i].classList.toggle('thinking',!!feeling)
     tags[i].classList.toggle('win',won)
     tags[i].innerHTML=names[i]+
@@ -257,9 +263,10 @@ cast.forEach((p,index)=>{
   button.title='选择'+p.name+'，左右拖动旋转'
   button.innerHTML='<span>'+p.name+'</span>'
   button.onclick=()=>{
-    selectCharacter(index)
+    if(online)online.act('role',index)
+    else selectCharacter(index)
     caller.stop()
-    call(0,'7p')
+    caller.say(cast[index].id,0,'7p')
   }
   button.onpointerdown=e=>{
     if(e.button||!e.isPrimary)return
@@ -290,6 +297,7 @@ $('exchange').onclick=()=>$('exchange').setAttribute('aria-checked',String(!want
 $('rounds').onclick=e=>{if(e.target.matches('button'))choose('rounds',e.target)}
 $('modes').onclick=e=>{
   if(!e.target.matches('button'))return
+  if(e.target.dataset.mode==='online')return enterCode()
   choose('modes',e.target)
   const solo=e.target.dataset.mode==='solo'
   $('length').hidden=solo
@@ -301,6 +309,7 @@ $('start').onclick=()=>{
   audioContext()
   caller.stop()
   chime('pick');$('toast').textContent=''
+  if(online)return online.act('start',[Number(selectedIn('rounds').textContent),wantsExchange()])
   if(selectedIn('modes').dataset.mode==='solo')return practice()
   m=newMatch({exchangeEnabled:wantsExchange(),rounds:Number(selectedIn('rounds').textContent)})
   scene.setPlayers(roles)
@@ -368,6 +377,7 @@ function startWash(){
 }
 async function readySeat(seat){
   if(mode!=='washing'||confirmed.has(seat))return
+  if(online){releaseWashPointers();return online.act('ok')}
   if(!seat){
     releaseWashPointers()
     $('washOK').disabled=true
@@ -397,6 +407,7 @@ function inviteDealer(){
   if(!mine)wait(scene.reduced?200:1150).then(valid=>{if(valid)rollPair()})
 }
 function roll(){
+  if(online)return online.act(mode==='seating'?'seat':'roll')
   if(mode==='seating')rankSeats()
   else if(mode==='roll')rollPair()
 }
@@ -455,8 +466,9 @@ function toggleChoice(t){
 }
 async function confirmSwap(){
   if(mode!=='exchange'||choice.length!==3)return
+  if(online)return online.act('swap',choice.map(t=>t.id))
   const offset=exchangeOffset(face)
-  const {sent,received}=exchange(d,face,choice)
+  const {sent,received}=exchange(d,face,choice,example?undefined:botExchange)
   phase('swapping')
   choice=[];cursor=-1
   $('toast').textContent=''
@@ -508,7 +520,10 @@ function scoreboard(){
   const prize=titleForTier?'<div class="harvest">✦　'+leaders.join('、')+'　'+titleForTier+' · 单家 '+high+' 分　✦</div>':''
   modal(table+prize+(reason?'<p>'+reason+'</p>':'')+logs.join(''),
     !ended?'回到牌桌':!last?'下一局':m.solo?(example?'重玩这手':'再练一局'):'回到开桌',
-    !ended?undefined:!last?readyHand:m.solo?replay:lobby)
+    !ended?undefined:online?()=>{
+      online.act(last?'done':'next')
+      status(last?'等待朋友返回开桌':'等待朋友准备下一局')
+    }:!last?readyHand:m.solo?replay:lobby)
   $('sheet').classList.add('scores')
   $('back').hidden=!ended||!m.solo
 }
@@ -530,7 +545,7 @@ function closeHand(){
   version++ // abort the current wait, including on a skipped final batch
   stopShow()
   shows.length=0
-  finishHand(m,d)
+  if(!online)finishHand(m,d)
   phase('over')
   status()
   scoreboard()
@@ -684,6 +699,7 @@ async function takePong(seat){
 }
 async function play(t) {
   if(mode!=='turn'&&mode!=='bot')return
+  if(online)return online.act('discard',t.id)
   phase('anim');selected=null
   $('choices').replaceChildren()
   discard(d,t)
@@ -739,6 +755,7 @@ const washPointers=new Set()
 function endWashPointer(id){
   if(!washPointers.delete(id))return false
   scene.release(id)
+  online?.rub(id,null)
   if(el.hasPointerCapture(id))el.releasePointerCapture(id)
   return true
 }
@@ -757,7 +774,7 @@ el.onpointerdown=e=>{
     if(washPointers.size>=2)return
     el.setPointerCapture(e.pointerId)
     washPointers.add(e.pointerId)
-    scene.rub(e.clientX,e.clientY,e.pointerId)
+    rubAt(e)
     return
   }
   if(!e.isPrimary)return
@@ -782,9 +799,13 @@ el.onpointerdown=e=>{
   touched={t,x:e.clientX,y:e.clientY,repeat:t&&selected===t,id:e.pointerId}
   if(!touched.repeat)select(t)
 }
+function rubAt(e){
+  const xy=scene.rub(e.clientX,e.clientY,e.pointerId)
+  online?.rub(e.pointerId,xy)
+}
 el.onpointermove=e=>{
   if(mode==='washing'){
-    if(washPointers.has(e.pointerId))scene.rub(e.clientX,e.clientY,e.pointerId)
+    if(washPointers.has(e.pointerId))rubAt(e)
     return
   }
   if(!finger||finger.id!==e.pointerId)return
@@ -859,6 +880,7 @@ $('audio').onclick=()=>{
 $('view').onclick=()=>$('view').classList.toggle('on',scene.toggle())
 $('restart').onclick=()=>{if(mode!=='payout'&&m&&canRedeal(m))practice()}
 $('mic').onclick=()=>{
+  if(online)return online.toggleMic()
   voicePreview=!voicePreview
   $('mic').classList.toggle('on',voicePreview)
   $('slash').style.display=voicePreview?'none':''
@@ -882,13 +904,270 @@ $('info').onclick=()=>{
     '<p><b>计分</b>　平胡 5 分，每番翻倍，不封顶。杠、根、碰碰胡、金钩钓、自摸、杠开各加一番，杠不再计根。清一色、七对各加两番。基础杠开三番每家 40 分。天胡、地胡本身不加番。</p>'+
     '<p><b>出牌建议</b>　金色箭头标出建议打出的牌，点选其他牌可查看听口。可以碰、杠、胡时显示对应操作，等你选择后再继续。</p>'+
     '<p><b>收局</b>　收局后才公布当局账目、演示牌型和交接筹码，每枚 5 分。单家应付达到 40、80、160 分分别触发丰收、大丰收和满牌。海底捞、海底炮、杠上炮暂不加番。</p>'+
-    '<p><b>离线样局</b>　电脑补位，麦克风模拟说话。固定牌例跳过搓牌。暂未加入过手胡和查叫。</p>')
-  $('examples').hidden=!!m&&!m.solo
-  $('previews').hidden=!!m
+    (online?'<p><b>好友桌</b>　未坐满由电脑补位。对局断线后在原页面重连，离线超过 90 秒由电脑暂代。语音需双方开启。</p>':
+      '<p><b>离线样局</b>　电脑补位，麦克风模拟说话。固定牌例跳过搓牌。暂未加入过手胡和查叫。</p>'))
+  $('examples').hidden=!!online||!!m&&!m.solo
+  $('previews').hidden=!!online||!!m
   $('back').hidden=!m?.solo
 }
 $('examples').onclick=e=>{
   const key=e.target.dataset.case
   if(key&&(!m||m.solo)){audioContext();$('sheet').close();practice(key)}
 }
+// The browser owns animation, selection and sound. Only the host advances
+// a network hand. All seats use the same 0-is-me scene as the offline game.
+const webVersion=document.querySelector('meta[name="table-version"]')?.content
+function enterCode(){
+  modal('<h2>加入好友桌</h2><p>输入房主邀请页上的桌号，或者直接扫描二维码。</p><input id="roomCode" aria-label="桌号" maxlength="120" autocapitalize="off" autocomplete="off">','入桌',()=>{
+    const code=$('roomCode').value.trim().split('#').at(-1)
+    if(!/^[\w-]{12}$/.test(code))return notify('请检查桌号')
+    location.hash=code
+    joinOnline(code)
+  })
+  $('roomCode').focus()
+}
+function joinOnline(invite){
+  voicePreview=false
+  $('stage').dataset.online='true'
+  $('mic').title='好友语音'
+  $('mic').setAttribute('aria-label','好友语音')
+  $('connection').querySelector('button').onclick=()=>{
+    online.stop()
+    location.replace(location.pathname)
+    location.reload()
+  }
+  online=connectTable({
+    invite,role:roles[0],version:webVersion,notify,render:renderOnline,
+    presence(ids){
+      connected=ids
+      if(m&&onlineOrder)status($('say').textContent,$('tip').textContent)
+    },
+    enabled(on){
+      $('mic').classList.toggle('on',on)
+      $('mic').setAttribute('aria-pressed',String(on))
+      $('slash').style.display=on?'none':''
+    },
+    remote(op,seat,value){
+      if(mode!=='washing')return
+      if(op==='positions')return scene.correct(seat,value)
+      if(op==='rub')scene.remote(seat,...value)
+      else scene.release(value,seat)
+    },
+    status(text){
+      $('connection').hidden=!text
+      $('connection').querySelector('b').textContent=text
+      if(text){releaseWashPointers();$('sheet').close()}
+    }
+  })
+}
+function renderLobby(v){
+  onlineOrder=null
+  humans=v.roles.length
+  if(mode!=='lobby')lobby()
+  $('modes').hidden=true
+  $('pickTitle').querySelector('b').textContent='好友桌'
+  $('opponents').textContent=v.online.length+' 人在桌 · '+(v.me?'房主 '+cast[v.roles[0]].name:'我是房主')
+  $('length').hidden=$('exchange').parentElement.hidden=!!v.me
+  $('start').disabled=!!v.me||v.online.length!==v.roles.length
+  $('start').textContent=v.me?'等待房主开局':v.online.length!==v.roles.length?'等朋友重连':
+    v.roles.length<4?'开局 · 补 '+(4-v.roles.length)+' 位电脑':'掷骰定座'
+  selectCharacter(v.roles[v.me])
+  for(const i of allSeats){
+    const button=$('cast').children[i],owner=v.roles.indexOf(i)
+    button.disabled=owner>=0&&owner!==v.me
+    button.querySelector('span').textContent=cast[i].name+(button.disabled?(v.online.includes(owner)?' · 已选':' · 离线'):'')
+  }
+}
+function onlineTurn(v){
+  if(!v.can.includes('discard')){phase('bot');status();return}
+  phase('turn')
+  if(v.winKind){
+    turnGuide={text:'建议'+v.winKind+' · '+label(d.drawn)}
+    action(v.winKind,'hu long',()=>online.act('win'))
+  }
+  for(const id of v.kongs){
+    const t=onlineTiles[id-1]
+    const kind=d.melds.some(group=>group[0].tile===t.tile)?'贴杠':'暗杠'
+    if(!turnGuide&&!v.suggested)turnGuide={text:'建议'+kind+' · '+label(t)}
+    action(kind+(v.kongs.length>1?' '+label(t):''),'kong long',()=>online.act('kong',id))
+  }
+  const tile=onlineTiles[v.suggested-1]
+  if(!turnGuide&&tile)turnGuide={tile,text:'轮到你出牌 · 建议打'+label(tile),tip:waitingAfter(tile)}
+  showTurnGuide()
+}
+function onlineClaim(v){
+  const tile=d.pendingKong?.tile??d.rivers[d.turn].at(-1)
+  scene.sync(d,null,tile)
+  status(v.claims.length&&d.pendingKong?'可抢杠 · '+label(tile):'')
+  for(const k of v.claims){
+    const rob=k==='胡'&&d.pendingKong
+    action(rob?'抢杠胡':k,rob?'hu long':({'过':'pass','碰':'pong','杠':'kong','胡':'hu'})[k],()=>online.act('claim',k))
+  }
+}
+function onlineMotion(v,prev){
+  const [op,seat,id]=v.event??[]
+  const t=onlineTiles[id-1],isDraw=v.phase==='feeling',won=op==='hu'||op==='self'
+  scene.sync(d,null,isDraw?null:t,t,prev?(won?420:300):0)
+  status(op==='discard'?names[seat]+'打出'+label(t):op==='补牌'?'墙尾补牌':'')
+  if(!prev)return
+  if(isDraw){
+    chime('draw',{seat})
+    if(!seat&&!scene.reduced){
+      $('reveal').hidden=false
+      reveal??=createReveal($('reveal'))
+      reveal.show(t.tile,1300)
+      if(sound&&audioContext())tension=suspense(context,1.3)
+    }
+  }else if(won){
+    for(const i of d.winners)if(!prev.d?.winners.includes(i))call(i,op)
+  }else if(op==='discard'){
+    call(seat,t.tile)
+    wait(270).then(ok=>{if(ok)chime('drop',{seat})})
+  }else if(op==='贴杠')chime('drop',{seat})
+  else if(op){
+    call(seat,op==='暗杠'?'concealed':op)
+    chime(op==='pong'?'pong':'kong',{seat,duration:280})
+  }
+}
+function renderOnline(v,prev){
+  if(v.phase==='lobby')return renderLobby(v)
+  const newHand=!prev||prev.phase==='lobby'||prev.round!==v.round
+  if(newHand){
+    clearHand()
+    $('sheet').close()
+    onlineTiles=Array.from({length:72},(_,i)=>({id:i+1}))
+    scene.lobby(v.winds)
+  }
+  if(!prev||prev.phase==='lobby'||v.roles.some((r,i)=>roles[i]!==r)){
+    roles=v.roles.slice()
+    names=roles.map(id=>cast[id].name)
+    scene.setPlayers(roles)
+  }
+  onlineOrder=v.order
+  humans=v.humans
+  m={players:allSeats,dealer:v.dealer,winds:v.winds,rounds:v.rounds,history:v.history,bots:v.bots,
+    totals:v.history.at(-1)?.totals??[0,0,0,0],solo:false}
+  // Acknowledging someone else's ready button must not restart local motion,
+  // erase an exchange selection, or trigger a second payment.
+  const same=!newHand&&prev.phase===v.phase
+  if(same&&['anim','feeling','ranking','rolling','stacking','dealing','swapping','over'].includes(v.phase)&&
+    JSON.stringify(prev.event)===JSON.stringify(v.event))return
+  if(same&&v.phase==='exchange'&&v.can.includes('swap'))return
+  if(same&&v.phase==='turn'&&prev.can.includes('discard')&&v.can.includes('discard'))return
+  if(prev?.phase==='feeling'){
+    releaseTouch()
+    reveal?.hide();$('reveal').hidden=true
+    tension?.stop();tension=null
+  }
+  if(!prev&&v.wall&&['roll','rolling'].includes(v.phase)){
+    scene.wash(onlineTiles,null,v.winds,{bots:[]})
+    scene.stack(v.wall,true)
+  }
+  const hadHand=d
+  if(v.d){
+    d=Object.assign(d??{},hydrate(v,onlineTiles))
+    face=d.red
+    if(!hadHand&&v.phase!=='dealing'){
+      scene.rollPair(d.red,d.blue,d.dealer,m.winds)
+      scene.dockPair()
+      scene.sync(d,null,null,null,0)
+    }
+  }
+  touched=selected=null
+  $('choices').replaceChildren()
+  phase(v.phase)
+  status()
+  const can=op=>v.can.includes(op)
+  switch(v.phase){
+    case 'seating':
+      if(can('seat'))$('roll').textContent=prev?.phase==='ranking'?'同点，再掷一次':'掷骰定座'
+      else{phase('waiting');status('等大家掷骰')}
+      return
+    case 'ranking':{
+      const duration=scene.seatRoll(v.dice)
+      chime('dice',{duration,count:v.dice.filter(Boolean).length})
+      return
+    }
+    case 'washing':
+      if(!same)scene.wash(onlineTiles,energy=>{
+        if(!sound||!context||$('sheet').open||document.hidden)return
+        washAudio??=createWashAudio(context)
+        washAudio.impact(energy)
+      },v.winds,{bots:v.bots.map(i=>(i+v.origin)%4),local:v.origin})
+      confirmed=new Set(v.ready)
+      for(const seat of confirmed)scene.ready((seat+v.origin)%4)
+      $('washed').textContent=(can('ok')?'搓牌':'等待')+'　'+confirmed.size+' / 4'
+      $('washOK').disabled=!can('ok')
+      $('washOK').textContent=can('ok')?'OK':'已确认'
+      status()
+      return
+    case 'stacking':
+      releaseWashPointers()
+      if(!prev)scene.wash(onlineTiles,null,v.winds,{bots:[]})
+      scene.stack(v.wall)
+      chime('stack')
+      return
+    case 'roll':
+      silenceTiles()
+      if(!can('roll'))phase('waiting')
+      $('roll').textContent='掷骰开牌'
+      status(names[v.dealer]+'坐庄')
+      return
+    case 'rolling':{
+      const duration=scene.rollPair(...v.dice,v.dealer,v.winds)
+      chime('dice',{duration,seat:v.dealer})
+      status('红 '+v.dice[0]+'　蓝 '+v.dice[1]+'　·　第 '+(v.dice[1]+1)+' 墩')
+      return
+    }
+    case 'dealing':{
+      if(!prev)scene.rollPair(d.red,d.blue,d.dealer,m.winds)
+      scene.dockPair()
+      const duration=scene.deal(d)
+      if(duration)chime('deal',{steps:d.dealSteps,duration,seat:d.wallStart})
+      return
+    }
+    case 'exchange':{
+      if(!can('swap')){
+        phase('waiting');scene.sync(d,choice)
+        status('等大家换牌',v.ready.length+' / 4')
+        return
+      }
+      const offset=exchangeOffset(face)
+      $('direction').textContent='红 '+face+' 点 · 给'+direction[offset]+' '+names[offset]
+      updateChoice()
+      return
+    }
+    case 'swapping':{
+      const offset=exchangeOffset(face)
+      const packets=allSeats.map(i=>(prev?.d?.hands[i]??[]).filter(id=>!v.d.hands[i].includes(id)).map(id=>onlineTiles[id-1]))
+      scene.swap(d,packets,offset)
+      chime('swap',{duration:1040})
+      choice=[];cursor=-1
+      wait(1060).then(ok=>{
+        if(!ok||mode!=='swapping')return
+        const received=v.received.map(id=>onlineTiles[id-1])
+        scene.sync(d,received,null,null,126)
+        status('换入 '+received.map(label).join('、'),'来自'+names[4-offset])
+      })
+      return
+    }
+    case 'turn':
+      scene.sync(d,null,null,null,150)
+      return onlineTurn(v)
+    case 'claim':return onlineClaim(v)
+    case 'anim':case 'feeling':return onlineMotion(v,prev)
+    case 'over':
+      $('sheet').close()
+      scene.sync(d,null)
+      if(v.round<v.rounds&&!can('next'))return status('等待朋友准备下一局')
+      if(!prev)return scoreboard()
+      shows.push(...v.shows)
+      return finish()
+  }
+}
 lobby()
+if(webVersion){
+  document.querySelector('[data-mode=online]').hidden=false
+  if(location.hash.length>1)joinOnline(location.hash.slice(1))
+  else if(location.hostname==='majiang.local')enterCode()
+}

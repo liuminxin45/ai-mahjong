@@ -169,6 +169,12 @@ p b{color:var(--gold)}
 /* Keep late discards visible even when the near river fills a second row. */
 #stage #say.crowded{left:max(12vw,9.3rem);top:calc(3.6% + max(18px,1.45rem));translate:0 -50%;padding:.36rem .8rem;border-radius:2rem;background:#082d36eb}
 @media(max-width:650px){#stage #say.crowded{font-size:.88rem;padding:.32rem .55rem}}
+#connection{position:absolute;z-index:12;inset:0;display:grid;place-content:center;gap:.8em;text-align:center;background:#031420ae;pointer-events:auto;backdrop-filter:blur(4px)}
+#connection b{color:#ffe4ab;font-size:1.1em}
+#connection button{padding:.65em 1.4em}
+#cast button:disabled span{opacity:.82;background:#1e3847;color:#e0ceaa}
+#stage[data-online] #pickTitle b{font-size:1.4em}
+#roomCode{display:block;width:90%;margin:1em auto;padding:.66em;font:inherit;border:1px solid #e3b46b;border-radius:.5em;color:#fff;background:#132c38;user-select:text}
 </style>
 </head>
 <body>
@@ -177,6 +183,7 @@ p b{color:var(--gold)}
   <div id="focusShade" aria-hidden="true"></div>
   <canvas id="reveal" aria-hidden="true" hidden></canvas>
   <div id="hud">
+    <section id="connection" hidden><b role="status"></b><button class="primary">返回练习桌</button></section>
     <button id="skip" hidden>跳过演出</button>
     <button id="score" aria-label="查看比分" title="查看比分" hidden><svg viewBox="0 0 24 24"><path d="M4 20h16M5 16V9h3v7m3 0V4h3v12m3 0v-5h3v5"/></svg><span id="round"></span></button>
     <div id="pickTitle"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2Z"/></svg><b>选角色</b><span id="opponents">三位电脑补位</span></div>
@@ -185,6 +192,7 @@ p b{color:var(--gold)}
       <div id="modes" class="group" role="group" aria-label="模式">
         <button aria-pressed="true" data-mode="four">四人模拟</button>
         <button aria-pressed="false" data-mode="solo">单人练习</button>
+        <button aria-pressed="false" data-mode="online" hidden>好友桌</button>
       </div>
       <div class="row" id="length">局数
         <div class="group" id="rounds" role="group" aria-label="局数">

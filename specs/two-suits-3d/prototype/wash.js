@@ -6,6 +6,16 @@ const floor=.14, halfHeight=.1855, height=floor+halfHeight
 const wallSlots=Array.from({length:72},(_,i)=>stack({wallStart:-1,breakAt:0},i))
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x))
 const angle=b=>(Math.atan2(-b.position.x,b.position.z)+2.25*pi)%(2*pi)
+const spin=b=>2*Math.atan2(b.quaternion.y,b.quaternion.w)
+// 32 bits per anonymous back, little-endian. X/Z cover the entire felt in
+// 10 bits each, yaw wraps at 256, and 3 height units are one tile thick.
+function pack(b){
+  const x=clamp(Math.round(b.position.x*80)+512,0,1023)
+  const z=clamp(Math.round(b.position.z*112)+512,0,1023)
+  const turn=Math.round(spin(b)*128/pi)&255
+  const lift=clamp(Math.round((b.position.y-height)*8),0,15)
+  return (x|(z<<10)|(turn<<20)|(lift<<28))>>>0
+}
 
 // Read the actual settled positions clockwise from the near right corner.
 // Pair consecutive tiles. The nearer tile reaches the bottom of the stack
@@ -23,7 +33,7 @@ function collect(bodies) {
   return ordered
 }
 
-export function createWash(tiles,onImpact,now=performance.now()) {
+export function createWash(tiles,onImpact,now=performance.now(),{bots=[1,2,3],local=0}={}) {
   if(tiles.length!==72||new Set(tiles.map(t=>t.id)).size!==72)throw Error('搓牌需要 72 张独立牌')
   const world=new World({gravity:new Vec3(0,-gravity,0)})
   world.broadphase=new SAPBroadphase(world)
@@ -38,8 +48,9 @@ export function createWash(tiles,onImpact,now=performance.now()) {
     world.addBody(new Body({shape:new Box(new Vec3(.26,2,5)),position:new Vec3(6.4*sign,0,0)}))
     world.addBody(new Body({shape:new Box(new Vec3(7,2,.26)),position:new Vec3(0,0,4.48*sign)}))
   }
-  let peak=0,lastImpact=-Infinity
+  let peak=0,lastImpact=-Infinity,settling=0
   const hit=event=>{
+    if(settling&&!moved)return
     const speed=Math.abs(event.contact.getImpactVelocityAlongNormal())
     if(speed>.42)peak=Math.max(peak,speed)
   }
@@ -67,6 +78,64 @@ export function createWash(tiles,onImpact,now=performance.now()) {
   const hands=Array.from({length:4},()=>new Map()), ready=new Set()
   const impulse=new Vec3(), contact=new Vec3()
   let last=now,time=0,remainder=0,ordered,started,steps=0,moved=false
+  const networkOrder=bodies.map((b,i)=>({b,i})).sort((a,b)=>a.b.tile.id-b.b.tile.id)
+  let display=null,offsets=[]
+  function positions(){
+    if(ordered)return null
+    const bytes=new Uint8Array(networkOrder.length*4),view=new DataView(bytes.buffer)
+    networkOrder.forEach(({b},i)=>view.setUint32(4*i,pack(b),true))
+    return bytes
+  }
+  // Correct the client's collision world at once. Only the displayed pose
+  // eases out the error, so correction never pushes a body through the pile
+  // or generates an extra stroke. The server only calls positions().
+  function correct(bytes,immediate=false){
+    if(ordered||!(bytes instanceof Uint8Array)||bytes.length!==networkOrder.length*4)return false
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+    if(!immediate&&networkOrder.every(({b},i)=>pack(b)===view.getUint32(4*i,true)))return false
+    offsets=[]
+    if(immediate)display=null
+    else display??=bodies.map(b=>({
+      tile:b.tile,position:b.position.clone(),quaternion:b.quaternion.clone(),
+      velocity:b.velocity,angularVelocity:b.angularVelocity
+    }))
+    networkOrder.forEach(({b,i},slot)=>{
+      const word=view.getUint32(4*slot,true)
+      const x=((word&1023)-512)/80,z=(((word>>>10)&1023)-512)/112
+      const theta=((word>>>20)&255)*pi/128,y=height+(word>>>28)/8
+      if(display){
+        const pose=display[i],delta=spin(pose)-theta
+        const yaw=Math.atan2(Math.sin(delta),Math.cos(delta))
+        const dx=pose.position.x-x,dy=pose.position.y-y,dz=pose.position.z-z
+        const duration=clamp(.11+.12*Math.hypot(dx,dy,dz)+.04*Math.abs(yaw),.12,.86)
+        offsets.push({pose,b,dx,dy,dz,yaw,start:time,duration})
+      }
+      // Preserve inertia for small drifts only. On resume an old velocity
+      // belongs to a different point on the table.
+      if(immediate||Math.hypot(b.position.x-x,b.position.z-z)>.14){
+        b.velocity.setZero()
+        b.angularVelocity.setZero()
+      }
+      b.position.set(x,y,z)
+      b.quaternion.setFromEuler(0,theta,0)
+      b.aabbNeedsUpdate=true
+    })
+    world.broadphase.dirty=true
+    settling=2
+    return true
+  }
+  function moveDisplay(){
+    let moving=false
+    for(const {pose,b,dx,dy,dz,yaw,start,duration} of offsets){
+      const t=Math.min(1,(time-start)/duration)
+      const left=1-t*t*(3-2*t)
+      const p=b.position
+      pose.position.set(p.x+left*dx,p.y+left*dy,p.z+left*dz)
+      pose.quaternion.setFromEuler(0,spin(b)+left*yaw,0)
+      if(t<1)moving=true
+    }
+    if(!moving){display=null;offsets=[]}
+  }
   // Sweep the contact patch along the whole sampled segment. Fast pointer
   // moves still reach tiles between two events, with a bounded impulse.
   function sweep(seat,x,z,id=0) {
@@ -77,7 +146,7 @@ export function createWash(tiles,onImpact,now=performance.now()) {
     if(!prev)return
     const vx=x-prev.x,vz=z-prev.z,len=Math.hypot(vx,vz)
     if(len<.001)return
-    const gain=Math.min(seat===0?22:15,5.4/len)
+    const gain=Math.min(bots.includes(seat)?15:22,5.4/len)
     for(const b of bodies){
       const a=clamp(((b.position.x-prev.x)*vx+(b.position.z-prev.z)*vz)/(len*len),0,1)
       const dx=prev.x+a*vx-b.position.x,dz=prev.z+a*vz-b.position.z
@@ -90,7 +159,7 @@ export function createWash(tiles,onImpact,now=performance.now()) {
     }
   }
   function automate() {
-    for(let seat=1;seat<=3;seat++){
+    for(const seat of bots){
       if(ready.has(seat))continue
       const a=yaw(seat),t=time*(2.6+.35*seat)+seat*1.46
       const x=2.52*Math.sin(t),z=1.49+1.59*Math.cos(t*1.31)
@@ -127,6 +196,8 @@ export function createWash(tiles,onImpact,now=performance.now()) {
     }
     world.step(dt)
     time+=dt
+    if(settling)settling--
+    if(display)moveDisplay()
     moved=false
   }
   const duration=1480
@@ -145,17 +216,20 @@ export function createWash(tiles,onImpact,now=performance.now()) {
     }
   }
   return {
-    bodies,tick,
-    rub(x,z,id){sweep(0,clamp(x,-6,6),clamp(z,-4.1,4.1),id)},
-    release(id){
-      if(id===undefined)hands[0].clear()
-      else hands[0].delete(id)
+    get bodies(){return display??bodies},
+    tick,positions,correct,
+    rub(x,z,id,seat=local){sweep(seat,clamp(x,-6,6),clamp(z,-4.1,4.1),id)},
+    release(id,seat=local){
+      if(id===undefined)hands[seat].clear()
+      else hands[seat].delete(id)
     },
     ready(seat){ready.add(seat);hands[seat].clear()},
-    stack(clock=performance.now()){
+    stack(clock=performance.now(),order){
       if(!ordered){
         if(moved)advance()
-        ordered=collect(bodies)
+        // Online seats guide their own simulation into the host's physical wall.
+        const byId=new Map(bodies.map(b=>[b.tile.id,b]))
+        ordered=order?order.map(id=>byId.get(id)):collect(bodies)
         started=clock
       }
       return {wall:ordered.map(b=>b.tile),duration}

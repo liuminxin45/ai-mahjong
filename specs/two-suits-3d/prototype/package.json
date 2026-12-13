@@ -10,6 +10,9 @@
     "three": "0.180.0"
   },
   "dependencies": {
-    "cannon-es": "0.20.0"
+    "cannon-es": "0.20.0",
+    "multicast-dns": "^7.2.5",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.2"
   }
 }
